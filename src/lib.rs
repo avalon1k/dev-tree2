@@ -21,23 +21,65 @@ struct Directory {
     path: String,
 }
 
-pub fn build_tree(args: Args) {
-    walk(&args.path, &args, 0, Vec::new());
+struct EntryCounts {
+    files: usize,
+    dirs: usize,
 }
 
-fn walk(path: &str, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) {
+impl std::ops::AddAssign for EntryCounts {
+    fn add_assign(&mut self, other: Self) {
+        self.files += other.files;
+        self.dirs += other.dirs;
+    }
+}
+
+pub fn build_tree(args: Args) {
+    if !dir_exists(&args.path) {
+        eprintln!("Directory not found: {}", args.path);
+        return;
+    }
+    let entry_counts = walk(&args.path, &args, 0, Vec::new());
+    println!(
+        "{} directories, {} files",
+        entry_counts.dirs, entry_counts.files
+    );
+}
+
+fn dir_exists(path: &str) -> bool {
+    fs::metadata(path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+fn walk(path: &str, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) -> EntryCounts {
     let (files, dirs) = read_children(path, args.all);
     print_files(&files, dirs.is_empty(), depth, &gutter_columns);
-    print_dirs(&dirs, args, depth, &mut gutter_columns);
+
+    let mut entry_counts = EntryCounts {
+        files: files.len(),
+        dirs: dirs.len(),
+    };
+    entry_counts += print_dirs(&dirs, args, depth, &mut gutter_columns);
+
+    entry_counts
 }
 
 fn read_children(path: &str, all: bool) -> (Vec<String>, Vec<Directory>) {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
 
-    for entry in fs::read_dir(path).unwrap() {
-        let entry = entry.unwrap();
-        let is_dir = entry.metadata().unwrap().is_dir();
+    let read_dir = match fs::read_dir(path) {
+        Ok(read_dir) => read_dir,
+        Err(_) => return (files, dirs),
+    };
+
+    for entry in read_dir {
+        let entry = match entry {
+            Ok(entry) => entry,
+            Err(_) => continue,
+        };
+        let is_dir = match entry.metadata() {
+            Ok(metadata) => metadata.is_dir(),
+            Err(_) => continue,
+        };
         let name = entry.file_name().into_string().unwrap();
 
         if !all && name.starts_with(".") {
@@ -66,16 +108,23 @@ fn print_files(files: &[String], no_dirs: bool, depth: usize, gutter_columns: &[
     }
 }
 
-fn print_dirs(dirs: &[Directory], args: &Args, depth: usize, gutter_columns: &mut Vec<i32>) {
+fn print_dirs(
+    dirs: &[Directory],
+    args: &Args,
+    depth: usize,
+    gutter_columns: &mut Vec<i32>,
+) -> EntryCounts {
+    let mut entry_counts = EntryCounts { files: 0, dirs: 0 };
     for (index, dir) in dirs.iter().enumerate() {
         let is_last = index + 1 == dirs.len();
         print_line(depth, &dir.name, branch(is_last), gutter_columns, true);
         record_gutter(gutter_columns, depth, is_last);
 
         if args.limit.is_none_or(|limit| limit > depth + 1) {
-            walk(&dir.path, args, depth + 1, gutter_columns.clone());
+            entry_counts += walk(&dir.path, args, depth + 1, gutter_columns.clone());
         }
     }
+    entry_counts
 }
 
 fn branch(is_last: bool) -> &'static str {
