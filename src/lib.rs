@@ -26,13 +26,6 @@ struct EntryCounts {
     dirs: usize,
 }
 
-impl std::ops::AddAssign for EntryCounts {
-    fn add_assign(&mut self, other: Self) {
-        self.files += other.files;
-        self.dirs += other.dirs;
-    }
-}
-
 pub fn build_tree(args: Args) {
     if !dir_exists(&args.path) {
         eprintln!("Directory not found: {}", args.path);
@@ -53,13 +46,11 @@ fn walk(path: &str, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) -> 
     let (files, dirs) = read_children(path, args.all);
     print_files(&files, dirs.is_empty(), depth, &gutter_columns);
 
-    let mut entry_counts = EntryCounts {
-        files: files.len(),
-        dirs: dirs.len(),
-    };
-    entry_counts += print_dirs(&dirs, args, depth, &mut gutter_columns);
-
-    entry_counts
+    let nested = print_dirs(&dirs, args, depth, &mut gutter_columns);
+    EntryCounts {
+        files: files.len() + nested.files,
+        dirs: dirs.len() + nested.dirs,
+    }
 }
 
 fn read_children(path: &str, all: bool) -> (Vec<String>, Vec<Directory>) {
@@ -121,7 +112,9 @@ fn print_dirs(
         record_gutter(gutter_columns, depth, is_last);
 
         if args.limit.is_none_or(|limit| limit > depth + 1) {
-            entry_counts += walk(&dir.path, args, depth + 1, gutter_columns.clone());
+            let nested = walk(&dir.path, args, depth + 1, gutter_columns.clone());
+            entry_counts.files += nested.files;
+            entry_counts.dirs += nested.dirs;
         }
     }
     entry_counts
