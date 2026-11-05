@@ -9,16 +9,36 @@ pub struct Args {
     #[arg(default_value = ".")]
     pub path: String,
 
-    #[arg(short = 'L', long, default_value = None)]
+    /// Limit the depth of the tree
+    #[arg(short = 'L', long)]
     pub limit: Option<usize>,
 
-    #[arg(short = 'a', long, default_value = "false")]
+    /// Include hidden files
+    #[arg(short = 'a', long)]
     pub all: bool,
+
+    /// Include directories
+    #[arg(short = 'd', long)]
+    pub directories: bool,
+
+    /// Include full paths
+    #[arg(short = 'f', long)]
+    pub full_paths: bool,
+
+    /// Include file sizes
+    #[arg(short = 's', long)]
+    pub file_sizes: bool,
 }
 
 struct Directory {
     name: String,
     path: String,
+    size: Option<u64>,
+}
+
+struct File {
+    name: String,
+    size: Option<u64>,
 }
 
 struct EntryCounts {
@@ -43,7 +63,13 @@ fn dir_exists(path: &str) -> bool {
 }
 
 fn walk(path: &str, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) -> EntryCounts {
-    let (files, dirs) = read_children(path, args.all);
+    let (files, dirs) = read_children(
+        path,
+        args.all,
+        args.directories,
+        args.full_paths,
+        args.file_sizes,
+    );
     print_files(&files, dirs.is_empty(), depth, &gutter_columns);
 
     let nested = print_dirs(&dirs, args, depth, &mut gutter_columns);
@@ -53,7 +79,13 @@ fn walk(path: &str, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) -> 
     }
 }
 
-fn read_children(path: &str, all: bool) -> (Vec<String>, Vec<Directory>) {
+fn read_children(
+    path: &str,
+    all: bool,
+    directories: bool,
+    full_paths: bool,
+    file_sizes: bool,
+) -> (Vec<File>, Vec<Directory>) {
     let mut files = Vec::new();
     let mut dirs = Vec::new();
 
@@ -71,31 +103,54 @@ fn read_children(path: &str, all: bool) -> (Vec<String>, Vec<Directory>) {
             Ok(metadata) => metadata.is_dir(),
             Err(_) => continue,
         };
-        let name = entry.file_name().into_string().unwrap();
 
-        if !all && name.starts_with(".") {
+        // needs to be here so "." doesn't skip on full_paths
+        if !all && entry.file_name().into_string().unwrap().starts_with(".") {
             continue;
         }
+
+        let name = if !full_paths {
+            entry.file_name().into_string().unwrap()
+        } else {
+            entry.path().into_string().unwrap()
+        };
+
+        let size = if file_sizes {
+            match entry.metadata() {
+                Ok(metadata) => Some(metadata.len()),
+                Err(_) => None,
+            }
+        } else {
+            None
+        };
 
         if is_dir {
             dirs.push(Directory {
                 name,
                 path: entry.path().into_string().unwrap(),
+                size,
             });
-        } else {
-            files.push(name);
+        } else if !directories {
+            files.push(File { name, size });
         }
     }
 
-    files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
+    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
     (files, dirs)
 }
 
-fn print_files(files: &[String], no_dirs: bool, depth: usize, gutter_columns: &[i32]) {
-    for (index, filename) in files.iter().enumerate() {
+fn print_files(files: &Vec<File>, no_dirs: bool, depth: usize, gutter_columns: &[i32]) {
+    for (index, file) in files.iter().enumerate() {
         let is_last = index + 1 == files.len() && no_dirs;
-        print_line(depth, filename, branch(is_last), gutter_columns, false);
+        print_line(
+            depth,
+            &file.name,
+            branch(is_last),
+            gutter_columns,
+            false,
+            file.size,
+        );
     }
 }
 
@@ -108,7 +163,14 @@ fn print_dirs(
     let mut entry_counts = EntryCounts { files: 0, dirs: 0 };
     for (index, dir) in dirs.iter().enumerate() {
         let is_last = index + 1 == dirs.len();
-        print_line(depth, &dir.name, branch(is_last), gutter_columns, true);
+        print_line(
+            depth,
+            &dir.name,
+            branch(is_last),
+            gutter_columns,
+            true,
+            dir.size,
+        );
         record_gutter(gutter_columns, depth, is_last);
 
         if args.limit.is_none_or(|limit| limit > depth + 1) {
@@ -136,7 +198,14 @@ fn record_gutter(gutter_columns: &mut Vec<i32>, depth: usize, is_last: bool) {
     }
 }
 
-fn print_line(depth: usize, filename: &str, symbol: &str, gutter_columns: &[i32], is_dir: bool) {
+fn print_line(
+    depth: usize,
+    filename: &str,
+    symbol: &str,
+    gutter_columns: &[i32],
+    is_dir: bool,
+    size: Option<u64>,
+) {
     let mut prefix = String::new();
     for i in 0..depth {
         if gutter_columns.len() > i && gutter_columns[i] == 1 {
@@ -150,5 +219,25 @@ fn print_line(depth: usize, filename: &str, symbol: &str, gutter_columns: &[i32]
     } else {
         filename.white().bold()
     };
-    println!("{prefix}{symbol} {name}");
+
+    let size_str = if size.is_some() {
+        format!(" [{}] ", make_human_readable(size.unwrap()))
+    } else {
+        String::new()
+    };
+
+    println!("{prefix}{symbol}{}{name}", size_str);
+}
+
+fn make_human_readable(size: u64) -> String {
+    if size < 1024 {
+        return format!("{}", size);
+    }
+    if size < 1024 * 1024 {
+        return format!("{} KB", size / 1024);
+    }
+    if size < 1024 * 1024 * 1024 {
+        return format!("{} MB", size / 1024 / 1024);
+    }
+    format!("{} GB", size / 1024 / 1024 / 1024)
 }
