@@ -13,122 +13,84 @@ pub struct Args {
     pub limit: Option<usize>,
 
     #[arg(short = 'a', long, default_value = "false")]
-    pub show_hidden: bool,
+    pub all: bool,
+}
+
+struct Directory {
+    name: String,
+    path: String,
 }
 
 pub fn build_tree(args: Args) {
-    _build_tree(&args.path, &args, 0, Vec::new());
+    walk(&args.path, &args, 0, Vec::new());
 }
 
-fn _build_tree(path: &String, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) {
-    let mut dirs = Vec::new();
+fn walk(path: &str, args: &Args, depth: usize, mut gutter_columns: Vec<i32>) {
+    let (files, dirs) = read_children(path, args.all);
+    print_files(&files, dirs.is_empty(), depth, &gutter_columns);
+    print_dirs(&dirs, args, depth, &mut gutter_columns);
+}
+
+fn read_children(path: &str, all: bool) -> (Vec<String>, Vec<Directory>) {
     let mut files = Vec::new();
-    let mut dir_paths = Vec::new();
+    let mut dirs = Vec::new();
 
     for entry in fs::read_dir(path).unwrap() {
         let entry = entry.unwrap();
-
         let is_dir = entry.metadata().unwrap().is_dir();
-        let filename = entry.file_name().into_string().unwrap();
+        let name = entry.file_name().into_string().unwrap();
 
-        if !args.show_hidden && filename.starts_with(".") {
+        if !all && name.starts_with(".") {
             continue;
         }
 
-        let child_path = entry.path().into_string().unwrap();
         if is_dir {
-            dirs.push(filename);
-            dir_paths.push(child_path);
+            dirs.push(Directory {
+                name,
+                path: entry.path().into_string().unwrap(),
+            });
         } else {
-            files.push(filename);
+            files.push(name);
         }
     }
 
-    dirs.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
     files.sort_by(|a, b| a.to_lowercase().cmp(&b.to_lowercase()));
-
-    process_files(FileInfo {
-        files: &files,
-        dirs_is_empty: dirs.is_empty(),
-        depth,
-        gutter_columns: &gutter_columns,
-    });
-    process_dirs(DirInfo {
-        args,
-        dirs: &dirs,
-        depth,
-        gutter_columns: &mut gutter_columns,
-        dir_paths: &dir_paths,
-    });
+    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+    (files, dirs)
 }
 
-struct FileInfo<'a> {
-    files: &'a Vec<String>,
-    dirs_is_empty: bool,
-    depth: usize,
-    gutter_columns: &'a Vec<i32>,
-}
-
-fn process_files(file_info: FileInfo) {
-    for (index, filename) in file_info.files.iter().enumerate() {
-        let symbol = if index + 1 == file_info.files.len() && file_info.dirs_is_empty {
-            "└──"
-        } else {
-            "├──"
-        };
-        print_line(
-            file_info.depth,
-            filename,
-            symbol,
-            &file_info.gutter_columns,
-            false,
-        );
+fn print_files(files: &[String], no_dirs: bool, depth: usize, gutter_columns: &[i32]) {
+    for (index, filename) in files.iter().enumerate() {
+        let is_last = index + 1 == files.len() && no_dirs;
+        print_line(depth, filename, branch(is_last), gutter_columns, false);
     }
 }
 
-struct DirInfo<'a> {
-    args: &'a Args,
-    dirs: &'a Vec<String>,
-    depth: usize,
-    gutter_columns: &'a mut Vec<i32>,
-    dir_paths: &'a Vec<String>,
+fn print_dirs(dirs: &[Directory], args: &Args, depth: usize, gutter_columns: &mut Vec<i32>) {
+    for (index, dir) in dirs.iter().enumerate() {
+        let is_last = index + 1 == dirs.len();
+        print_line(depth, &dir.name, branch(is_last), gutter_columns, true);
+        record_gutter(gutter_columns, depth, is_last);
+
+        if args.limit.is_none_or(|limit| limit > depth + 1) {
+            walk(&dir.path, args, depth + 1, gutter_columns.clone());
+        }
+    }
 }
 
-fn process_dirs(dir_info: DirInfo) {
-    for (index, filename) in dir_info.dirs.iter().enumerate() {
-        let symbol = if index + 1 == dir_info.dirs.len() {
-            "└──"
-        } else {
-            "├──"
-        };
-        print_line(
-            dir_info.depth,
-            filename,
-            symbol,
-            &dir_info.gutter_columns,
-            true,
-        );
-        if symbol == "├──" {
-            dir_info.gutter_columns.push(1);
-        } else if !dir_info.gutter_columns.is_empty()
-            && dir_info.gutter_columns.len() > dir_info.depth
-        {
-            // zero if already exists
-            if dir_info.gutter_columns[dir_info.depth] == 1 {
-                dir_info.gutter_columns[dir_info.depth] = 0;
-            }
-        } else {
-            // push if it doesn't exist
-            dir_info.gutter_columns.push(0);
+fn branch(is_last: bool) -> &'static str {
+    if is_last { "└──" } else { "├──" }
+}
+
+fn record_gutter(gutter_columns: &mut Vec<i32>, depth: usize, is_last: bool) {
+    if !is_last {
+        gutter_columns.push(1);
+    } else if !gutter_columns.is_empty() && gutter_columns.len() > depth {
+        if gutter_columns[depth] == 1 {
+            gutter_columns[depth] = 0;
         }
-        if dir_info.args.limit.is_none_or(|l| l > dir_info.depth + 1) {
-            _build_tree(
-                &dir_info.dir_paths[index],
-                dir_info.args,
-                dir_info.depth + 1,
-                dir_info.gutter_columns.clone(),
-            );
-        }
+    } else {
+        gutter_columns.push(0);
     }
 }
 
