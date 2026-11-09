@@ -2,6 +2,7 @@ use clap::Parser;
 use colored::ColoredString;
 use colored::Colorize;
 use std::cmp::Ordering;
+use std::io::IsTerminal;
 use std::ops::AddAssign;
 use std::{
     fs::{self, Metadata},
@@ -42,6 +43,7 @@ pub struct Args {
 struct TreeOpts<'a> {
     path: String,
     args: &'a Args,
+    is_terminal: bool,
 }
 
 enum Dirent {
@@ -85,6 +87,7 @@ pub fn build_tree(args: Args) {
     let opts = TreeOpts {
         path: args.path.clone(),
         args: &args,
+        is_terminal: io::stdout().is_terminal(),
     };
 
     if !dir_exists(&opts) {
@@ -199,6 +202,7 @@ fn recursively_print_dirents(
                     let child = TreeOpts {
                         path: path.clone(),
                         args: opts.args,
+                        is_terminal: opts.is_terminal,
                     };
                     counts += walk(&child, depth + 1, gutter.clone(), writer);
                 }
@@ -208,7 +212,9 @@ fn recursively_print_dirents(
         }
     }
 
-    let _ = writer.flush();
+    if opts.is_terminal {
+        let _ = writer.flush();
+    }
     counts
 }
 fn branch(is_last: bool) -> &'static str {
@@ -316,7 +322,7 @@ fn to_symlink(name: &str, path: &PathBuf) -> String {
     format!(
         "{} -> {}",
         name,
-        fs::read_link(path).unwrap().to_string_lossy()
+        fs::read_link(path).unwrap_or_default().to_string_lossy()
     )
 }
 
