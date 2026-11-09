@@ -49,6 +49,7 @@ enum Dirent {
         name: String,
         path: String,
         size: Option<u64>,
+        has_sticky_bit: bool,
     },
     File {
         name: String,
@@ -95,11 +96,12 @@ pub fn build_tree(args: Args) {
     let mut writer = BufWriter::new(stdout);
     let counts = walk(&opts, 0, Vec::new(), &mut writer);
 
-    // note that I don't count dirs that are symlinks to dirs as 2 dirs
+    // note that symlink dirs are not counted as 2 dirs
     let _ = writeln!(
         writer,
-        "{} directories, {} files",
-        counts.dirs, counts.files
+        "\n{} directories, {} files",
+        counts.dirs + 1, // +1 for the current directory
+        counts.files
     );
     let _ = writer.flush();
 }
@@ -156,6 +158,7 @@ fn read_children(opts: &TreeOpts<'_>) -> Vec<Dirent> {
                 name,
                 path: entry.path().into_string().unwrap(),
                 size,
+                has_sticky_bit: has_sticky_bit(&metadata),
             });
         } else if !args.directories {
             let is_symlink = metadata.file_type().is_symlink();
@@ -242,6 +245,12 @@ fn print_line(
         .collect();
 
     let (colored_name, size) = match dirent {
+        Dirent::Directory {
+            name,
+            size,
+            has_sticky_bit: true,
+            ..
+        } => (name.blue().on_green().bold(), size),
         Dirent::Directory { name, size, .. } => (name.blue().bold(), size),
         Dirent::File {
             name,
@@ -249,14 +258,13 @@ fn print_line(
             is_symlink: true,
             ..
         } => (color_symlink(name), size),
-        // must be after symlink
         Dirent::File {
             name,
             size,
             is_executable: true,
             ..
         } => (name.green().bold(), size),
-        Dirent::File { name, size, .. } => (name.white().bold(), size),
+        Dirent::File { name, size, .. } => (name.white(), size),
     };
 
     let size_str = size
@@ -285,6 +293,10 @@ fn dir_exists(opts: &TreeOpts<'_>) -> bool {
 
 fn is_executable(metadata: &Metadata) -> bool {
     return metadata.permissions().mode() & 0o111 != 0;
+}
+
+fn has_sticky_bit(metadata: &Metadata) -> bool {
+    metadata.permissions().mode() & 0o1000 != 0
 }
 
 fn color_symlink(filename: &str) -> ColoredString {
