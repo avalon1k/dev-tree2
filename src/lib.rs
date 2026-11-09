@@ -71,51 +71,14 @@ pub fn build_tree(args: Args) {
     println!("{} directories, {} files", counts.dirs, counts.files);
 }
 
-fn dir_exists(opts: &TreeOpts<'_>) -> bool {
-    fs::metadata(&opts.path).is_ok_and(|metadata| metadata.is_dir())
-}
-
-fn is_executable(metadata: Metadata) -> bool {
-    return metadata.permissions().mode() & 0o111 != 0;
-}
-
 fn walk(opts: &TreeOpts<'_>, depth: usize, mut gutter: Vec<i32>) -> EntryCounts {
     let (files, dirs) = read_children(opts);
     print_files(&files, dirs.is_empty(), depth, &gutter);
-
-    let mut nested = EntryCounts { files: 0, dirs: 0 };
-    for (index, dir) in dirs.iter().enumerate() {
-        let is_last = index + 1 == dirs.len();
-        print_line(
-            depth,
-            &dir.name,
-            branch(is_last),
-            &gutter,
-            true,
-            false,
-            dir.size,
-        );
-        record_gutter(&mut gutter, depth, is_last);
-
-        if should_descend(opts, depth) {
-            let child_opts = TreeOpts {
-                path: dir.path.clone(),
-                args: opts.args,
-            };
-            let child = walk(&child_opts, depth + 1, gutter.clone());
-            nested.files += child.files;
-            nested.dirs += child.dirs;
-        }
-    }
-
+    let nested = print_dirs(&dirs, depth, &mut gutter, opts);
     EntryCounts {
         files: files.len() + nested.files,
         dirs: dirs.len() + nested.dirs,
     }
-}
-
-fn should_descend(opts: &TreeOpts<'_>, depth: usize) -> bool {
-    opts.args.limit.is_none_or(|limit| limit > depth + 1)
 }
 
 fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
@@ -176,7 +139,7 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
     (files, dirs)
 }
 
-fn print_files(files: &[File], no_dirs: bool, depth: usize, gutter: &[i32]) {
+fn print_files(files: &Vec<File>, no_dirs: bool, depth: usize, gutter: &Vec<i32>) {
     for (index, file) in files.iter().enumerate() {
         let is_last = index + 1 == files.len() && no_dirs;
         print_line(
@@ -189,6 +152,43 @@ fn print_files(files: &[File], no_dirs: bool, depth: usize, gutter: &[i32]) {
             file.size,
         );
     }
+}
+
+fn should_descend(opts: &TreeOpts<'_>, depth: usize) -> bool {
+    opts.args.limit.is_none_or(|limit| limit > depth + 1)
+}
+
+fn print_dirs(
+    dirs: &Vec<Directory>,
+    depth: usize,
+    mut gutter: &mut Vec<i32>,
+    opts: &TreeOpts,
+) -> EntryCounts {
+    let mut nested = EntryCounts { files: 0, dirs: 0 };
+    for (index, dir) in dirs.iter().enumerate() {
+        let is_last = index + 1 == dirs.len();
+        print_line(
+            depth,
+            &dir.name,
+            branch(is_last),
+            &gutter,
+            true,
+            false,
+            dir.size,
+        );
+        record_gutter(&mut gutter, depth, is_last);
+
+        if should_descend(opts, depth) {
+            let child_opts = TreeOpts {
+                path: dir.path.clone(),
+                args: opts.args,
+            };
+            let child = walk(&child_opts, depth + 1, gutter.clone());
+            nested.files += child.files;
+            nested.dirs += child.dirs;
+        }
+    }
+    nested
 }
 
 fn branch(is_last: bool) -> &'static str {
@@ -251,4 +251,12 @@ fn make_human_readable(size: u64) -> String {
         return format!("{} MB", size / 1024 / 1024);
     }
     format!("{} GB", size / 1024 / 1024 / 1024)
+}
+
+fn dir_exists(opts: &TreeOpts<'_>) -> bool {
+    fs::metadata(&opts.path).is_ok_and(|metadata| metadata.is_dir())
+}
+
+fn is_executable(metadata: Metadata) -> bool {
+    return metadata.permissions().mode() & 0o111 != 0;
 }
