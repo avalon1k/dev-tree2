@@ -1,8 +1,12 @@
 use clap::Parser;
+use colored::ColoredString;
 use colored::Colorize;
 use std::{
+    fmt::Write as _,
     fs::{self, Metadata},
+    io::{self, BufWriter, Write},
     os::unix::fs::PermissionsExt,
+    path::PathBuf,
 };
 
 /// Parsed command-line arguments.
@@ -34,9 +38,9 @@ pub struct Args {
 }
 
 /// Current directory plus shared CLI settings for one step of the walk.
-pub struct TreeOpts<'a> {
-    pub path: String,
-    pub args: &'a Args,
+struct TreeOpts<'a> {
+    path: String,
+    args: &'a Args,
 }
 
 struct Directory {
@@ -49,6 +53,7 @@ struct File {
     name: String,
     size: Option<u64>,
     is_executable: bool,
+    is_symlink: bool,
 }
 
 struct EntryCounts {
@@ -67,14 +72,28 @@ pub fn build_tree(args: Args) {
         return;
     }
 
-    let counts = walk(&opts, 0, Vec::new());
-    println!("{} directories, {} files", counts.dirs, counts.files);
+    let stdout = io::stdout().lock();
+    let mut writer = BufWriter::new(stdout);
+    let counts = walk(&opts, 0, Vec::new(), &mut writer);
+    let _ = writeln!(
+        writer,
+        "{} directories, {} files",
+        counts.dirs, counts.files
+    );
+    let _ = writer.flush();
 }
 
-fn walk(opts: &TreeOpts<'_>, depth: usize, mut gutter: Vec<i32>) -> EntryCounts {
+fn walk(
+    opts: &TreeOpts<'_>,
+    depth: usize,
+    mut gutter: Vec<i32>,
+    writer: &mut BufWriter<io::StdoutLock<'_>>,
+) -> EntryCounts {
+    let mut buf = String::new();
     let (files, dirs) = read_children(opts);
-    print_files(&files, dirs.is_empty(), depth, &gutter);
-    let nested = print_dirs(&dirs, depth, &mut gutter, opts);
+    print_files(&files, dirs.is_empty(), depth, &gutter, &mut buf);
+    flush_buf(writer, &mut buf);
+    let nested = print_dirs(&dirs, depth, &mut gutter, opts, writer, &mut buf);
     EntryCounts {
         files: files.len() + nested.files,
         dirs: dirs.len() + nested.dirs,
@@ -107,7 +126,7 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
             continue;
         }
 
-        let name = if args.full_paths {
+        let mut name = if args.full_paths {
             entry.path().into_string().unwrap()
         } else {
             entry.file_name().into_string().unwrap()
@@ -126,10 +145,15 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
                 size,
             });
         } else if !args.directories {
+            let is_symlink = metadata.file_type().is_symlink();
+            if is_symlink {
+                name = to_symlink(&name, &entry.path());
+            }
             files.push(File {
                 name,
                 size,
-                is_executable: is_executable(metadata),
+                is_executable: is_executable(&metadata),
+                is_symlink,
             });
         }
     }
@@ -139,7 +163,13 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
     (files, dirs)
 }
 
-fn print_files(files: &Vec<File>, no_dirs: bool, depth: usize, gutter: &Vec<i32>) {
+fn print_files(
+    files: &Vec<File>,
+    no_dirs: bool,
+    depth: usize,
+    gutter: &Vec<i32>,
+    buf: &mut String,
+) {
     for (index, file) in files.iter().enumerate() {
         let is_last = index + 1 == files.len() && no_dirs;
         print_line(
@@ -149,9 +179,20 @@ fn print_files(files: &Vec<File>, no_dirs: bool, depth: usize, gutter: &Vec<i32>
             gutter,
             false,
             file.is_executable,
+            file.is_symlink,
             file.size,
+            buf,
         );
     }
+}
+
+fn flush_buf(writer: &mut BufWriter<io::StdoutLock<'_>>, buf: &mut String) {
+    if buf.is_empty() {
+        return;
+    }
+    let _ = writer.write_all(buf.as_bytes());
+    let _ = writer.flush();
+    buf.clear();
 }
 
 fn should_descend(opts: &TreeOpts<'_>, depth: usize) -> bool {
@@ -163,6 +204,8 @@ fn print_dirs(
     depth: usize,
     mut gutter: &mut Vec<i32>,
     opts: &TreeOpts,
+    writer: &mut BufWriter<io::StdoutLock<'_>>,
+    buf: &mut String,
 ) -> EntryCounts {
     let mut nested = EntryCounts { files: 0, dirs: 0 };
     for (index, dir) in dirs.iter().enumerate() {
@@ -174,8 +217,11 @@ fn print_dirs(
             &gutter,
             true,
             false,
+            false,
             dir.size,
+            buf,
         );
+        flush_buf(writer, buf);
         record_gutter(&mut gutter, depth, is_last);
 
         if should_descend(opts, depth) {
@@ -183,7 +229,7 @@ fn print_dirs(
                 path: dir.path.clone(),
                 args: opts.args,
             };
-            let child = walk(&child_opts, depth + 1, gutter.clone());
+            let child = walk(&child_opts, depth + 1, gutter.clone(), writer);
             nested.files += child.files;
             nested.dirs += child.dirs;
         }
@@ -214,7 +260,9 @@ fn print_line(
     gutter: &[i32],
     is_dir: bool,
     is_executable: bool,
+    is_symlink: bool,
     size: Option<u64>,
+    buf: &mut String,
 ) {
     let mut prefix = String::new();
     for i in 0..depth {
@@ -226,6 +274,9 @@ fn print_line(
     }
     let name = if is_dir {
         filename.blue().bold()
+    } else if is_symlink {
+        // symlink BEFORE executable (symlinks can be executable)
+        color_symlink(filename)
     } else if is_executable {
         filename.green().bold()
     } else {
@@ -237,7 +288,7 @@ fn print_line(
         None => String::new(),
     };
 
-    println!("{prefix}{symbol}{size_str}{name}");
+    let _ = writeln!(buf, "{prefix}{symbol}{size_str}{name}");
 }
 
 fn make_human_readable(size: u64) -> String {
@@ -257,6 +308,27 @@ fn dir_exists(opts: &TreeOpts<'_>) -> bool {
     fs::metadata(&opts.path).is_ok_and(|metadata| metadata.is_dir())
 }
 
-fn is_executable(metadata: Metadata) -> bool {
+fn is_executable(metadata: &Metadata) -> bool {
     return metadata.permissions().mode() & 0o111 != 0;
+}
+
+fn color_symlink(filename: &str) -> ColoredString {
+    let Some((left, right)) = filename.split_once(" -> ") else {
+        return filename.cyan().bold();
+    };
+    let string = format!(
+        "{} {} {}",
+        left.cyan().bold(),
+        "->".white().bold(),
+        right.blue().bold()
+    );
+    ColoredString::from(string)
+}
+
+fn to_symlink(name: &str, path: &PathBuf) -> String {
+    format!(
+        "{} -> {}",
+        name,
+        fs::read_link(path).unwrap().to_string_lossy()
+    )
 }

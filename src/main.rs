@@ -10,6 +10,6 @@ fn main() {
         eprintln!("{}: limit must be greater than 0", "Error".red());
         return;
     }
-    println!("{}", args.path);
+    println!("{}", args.path.blue().bold());
     build_tree(args);
 }
