@@ -1,6 +1,9 @@
 use clap::Parser;
 use colored::Colorize;
-use std::fs;
+use std::{
+    fs::{self, Metadata},
+    os::unix::fs::PermissionsExt,
+};
 
 /// Parsed command-line arguments.
 #[derive(Parser, Debug)]
@@ -45,6 +48,7 @@ struct Directory {
 struct File {
     name: String,
     size: Option<u64>,
+    is_executable: bool,
 }
 
 struct EntryCounts {
@@ -71,6 +75,10 @@ fn dir_exists(opts: &TreeOpts<'_>) -> bool {
     fs::metadata(&opts.path).is_ok_and(|metadata| metadata.is_dir())
 }
 
+fn is_executable(metadata: Metadata) -> bool {
+    return metadata.permissions().mode() & 0o111 != 0;
+}
+
 fn walk(opts: &TreeOpts<'_>, depth: usize, mut gutter: Vec<i32>) -> EntryCounts {
     let (files, dirs) = read_children(opts);
     print_files(&files, dirs.is_empty(), depth, &gutter);
@@ -78,7 +86,15 @@ fn walk(opts: &TreeOpts<'_>, depth: usize, mut gutter: Vec<i32>) -> EntryCounts 
     let mut nested = EntryCounts { files: 0, dirs: 0 };
     for (index, dir) in dirs.iter().enumerate() {
         let is_last = index + 1 == dirs.len();
-        print_line(depth, &dir.name, branch(is_last), &gutter, true, dir.size);
+        print_line(
+            depth,
+            &dir.name,
+            branch(is_last),
+            &gutter,
+            true,
+            false,
+            dir.size,
+        );
         record_gutter(&mut gutter, depth, is_last);
 
         if should_descend(opts, depth) {
@@ -147,7 +163,11 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
                 size,
             });
         } else if !args.directories {
-            files.push(File { name, size });
+            files.push(File {
+                name,
+                size,
+                is_executable: is_executable(metadata),
+            });
         }
     }
 
@@ -159,7 +179,15 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
 fn print_files(files: &[File], no_dirs: bool, depth: usize, gutter: &[i32]) {
     for (index, file) in files.iter().enumerate() {
         let is_last = index + 1 == files.len() && no_dirs;
-        print_line(depth, &file.name, branch(is_last), gutter, false, file.size);
+        print_line(
+            depth,
+            &file.name,
+            branch(is_last),
+            gutter,
+            false,
+            file.is_executable,
+            file.size,
+        );
     }
 }
 
@@ -185,6 +213,7 @@ fn print_line(
     symbol: &str,
     gutter: &[i32],
     is_dir: bool,
+    is_executable: bool,
     size: Option<u64>,
 ) {
     let mut prefix = String::new();
@@ -197,6 +226,8 @@ fn print_line(
     }
     let name = if is_dir {
         filename.blue().bold()
+    } else if is_executable {
+        filename.green().bold()
     } else {
         filename.white().bold()
     };
