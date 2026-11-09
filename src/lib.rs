@@ -241,31 +241,27 @@ fn print_line(
         })
         .collect();
 
-    let (name, size) = match dirent {
-        Dirent::Directory { name, size, .. } => (name, size),
-        Dirent::File { name, size, .. } => (name, size),
+    let (colored_name, size) = match dirent {
+        Dirent::Directory { name, size, .. } => (name.blue().bold(), size),
+        Dirent::File {
+            name,
+            size,
+            is_symlink: true,
+            ..
+        } => (color_symlink(name), size),
+        // must be after symlink
+        Dirent::File {
+            name,
+            size,
+            is_executable: true,
+            ..
+        } => (name.green().bold(), size),
+        Dirent::File { name, size, .. } => (name.white().bold(), size),
     };
 
     let size_str = size
         .map(|s| format!(" [{}] ", make_human_readable(s)))
         .unwrap_or_default();
-
-    let colored_name = match dirent {
-        Dirent::Directory { .. } => name.blue().bold(),
-        Dirent::File {
-            is_symlink,
-            is_executable,
-            ..
-        } => {
-            if *is_symlink {
-                color_symlink(name)
-            } else if *is_executable {
-                name.green().bold()
-            } else {
-                name.white().bold()
-            }
-        }
-    };
 
     let _ = writeln!(writer, "{prefix}{symbol}{size_str}{colored_name}");
 }
