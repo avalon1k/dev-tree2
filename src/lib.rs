@@ -183,57 +183,29 @@ fn recursively_print_dirents(
     writer: &mut BufWriter<io::StdoutLock>,
 ) -> EntryCounts {
     let mut counts = EntryCounts { files: 0, dirs: 0 };
+    let last = dirents.len().saturating_sub(1);
 
     for (i, dirent) in dirents.iter().enumerate() {
-        match dirent {
-            Dirent::Directory { path, name, size } => {
-                let is_last = i + 1 == dirents.len();
-                print_line(
-                    depth,
-                    name,
-                    branch(is_last),
-                    gutter,
-                    true,
-                    false,
-                    false,
-                    *size,
-                    writer,
-                );
-                update_gutter(gutter, depth, is_last);
+        let is_last = i == last;
+        print_line(dirent, depth, branch(is_last), gutter, writer);
 
+        match dirent {
+            Dirent::Directory { path, .. } => {
+                update_gutter(gutter, depth, is_last);
                 if no_limit(opts, depth) {
-                    let child_opts = TreeOpts {
+                    let child = TreeOpts {
                         path: path.clone(),
                         args: opts.args,
                     };
-                    counts += walk(&child_opts, depth + 1, gutter.clone(), writer);
+                    counts += walk(&child, depth + 1, gutter.clone(), writer);
                 }
                 counts.dirs += 1;
             }
-            Dirent::File {
-                name,
-                size,
-                is_executable,
-                is_symlink,
-            } => {
-                let is_last = i + 1 == dirents.len();
-                print_line(
-                    depth,
-                    name,
-                    branch(is_last),
-                    gutter,
-                    false,
-                    *is_executable,
-                    *is_symlink,
-                    *size,
-                    writer,
-                );
-                counts.files += 1;
-            }
+            Dirent::File { .. } => counts.files += 1,
         }
     }
-    let _ = writer.flush();
 
+    let _ = writer.flush();
     counts
 }
 fn branch(is_last: bool) -> &'static str {
@@ -253,41 +225,49 @@ fn update_gutter(gutter: &mut Vec<i32>, depth: usize, is_last: bool) {
 }
 
 fn print_line(
+    dirent: &Dirent,
     depth: usize,
-    filename: &str,
     symbol: &str,
     gutter: &[i32],
-    is_dir: bool,
-    is_executable: bool,
-    is_symlink: bool,
-    size: Option<u64>,
     writer: &mut BufWriter<io::StdoutLock<'_>>,
 ) {
-    let mut prefix = String::new();
-    for i in 0..depth {
-        if gutter.len() > i && gutter[i] == 1 {
-            prefix.push_str("│   ");
-        } else {
-            prefix.push_str("    ");
+    let prefix: String = (0..depth)
+        .map(|i| {
+            if gutter.get(i) == Some(&1) {
+                "│   "
+            } else {
+                "    "
+            }
+        })
+        .collect();
+
+    let (name, size) = match dirent {
+        Dirent::Directory { name, size, .. } => (name, size),
+        Dirent::File { name, size, .. } => (name, size),
+    };
+
+    let size_str = size
+        .map(|s| format!(" [{}] ", make_human_readable(s)))
+        .unwrap_or_default();
+
+    let colored_name = match dirent {
+        Dirent::Directory { .. } => name.blue().bold(),
+        Dirent::File {
+            is_symlink,
+            is_executable,
+            ..
+        } => {
+            if *is_symlink {
+                color_symlink(name)
+            } else if *is_executable {
+                name.green().bold()
+            } else {
+                name.white().bold()
+            }
         }
-    }
-    let name = if is_dir {
-        filename.blue().bold()
-    } else if is_symlink {
-        // symlink BEFORE executable (symlinks can be executable)
-        color_symlink(filename)
-    } else if is_executable {
-        filename.green().bold()
-    } else {
-        filename.white().bold()
     };
 
-    let size_str = match size {
-        Some(n) => format!(" [{}] ", make_human_readable(n)),
-        None => String::new(),
-    };
-
-    let _ = writeln!(writer, "{prefix}{symbol}{size_str}{name}");
+    let _ = writeln!(writer, "{prefix}{symbol}{size_str}{colored_name}");
 }
 
 fn make_human_readable(size: u64) -> String {
