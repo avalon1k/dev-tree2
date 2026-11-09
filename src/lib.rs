@@ -1,8 +1,9 @@
 use clap::Parser;
 use colored::ColoredString;
 use colored::Colorize;
+use std::cmp::Ordering;
+use std::ops::AddAssign;
 use std::{
-    fmt::Write as _,
     fs::{self, Metadata},
     io::{self, BufWriter, Write},
     os::unix::fs::PermissionsExt,
@@ -43,17 +44,27 @@ struct TreeOpts<'a> {
     args: &'a Args,
 }
 
-struct Directory {
-    name: String,
-    path: String,
-    size: Option<u64>,
+enum Dirent {
+    Directory {
+        name: String,
+        path: String,
+        size: Option<u64>,
+    },
+    File {
+        name: String,
+        size: Option<u64>,
+        is_executable: bool,
+        is_symlink: bool,
+    },
 }
 
-struct File {
-    name: String,
-    size: Option<u64>,
-    is_executable: bool,
-    is_symlink: bool,
+impl Dirent {
+    fn name(&self) -> &str {
+        match self {
+            Dirent::Directory { name, .. } => name,
+            Dirent::File { name, .. } => name,
+        }
+    }
 }
 
 struct EntryCounts {
@@ -61,6 +72,14 @@ struct EntryCounts {
     dirs: usize,
 }
 
+impl AddAssign for EntryCounts {
+    fn add_assign(&mut self, other: Self) {
+        *self = Self {
+            files: self.files + other.files,
+            dirs: self.dirs + other.dirs,
+        };
+    }
+}
 pub fn build_tree(args: Args) {
     let opts = TreeOpts {
         path: args.path.clone(),
@@ -75,6 +94,8 @@ pub fn build_tree(args: Args) {
     let stdout = io::stdout().lock();
     let mut writer = BufWriter::new(stdout);
     let counts = walk(&opts, 0, Vec::new(), &mut writer);
+
+    // note that I don't count dirs that are symlinks to dirs as 2 dirs
     let _ = writeln!(
         writer,
         "{} directories, {} files",
@@ -89,25 +110,17 @@ fn walk(
     mut gutter: Vec<i32>,
     writer: &mut BufWriter<io::StdoutLock<'_>>,
 ) -> EntryCounts {
-    let mut buf = String::new();
-    let (files, dirs) = read_children(opts);
-    print_files(&files, dirs.is_empty(), depth, &gutter, &mut buf);
-    flush_buf(writer, &mut buf);
-    let nested = print_dirs(&dirs, depth, &mut gutter, opts, writer, &mut buf);
-    EntryCounts {
-        files: files.len() + nested.files,
-        dirs: dirs.len() + nested.dirs,
-    }
+    let dirents = read_children(opts);
+    recursively_print_dirents(&dirents, depth, &mut gutter, opts, writer)
 }
 
-fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
+fn read_children(opts: &TreeOpts<'_>) -> Vec<Dirent> {
     let args = opts.args;
-    let mut files = Vec::new();
-    let mut dirs = Vec::new();
+    let mut dirents = Vec::new();
 
     let read_dir = match fs::read_dir(&opts.path) {
         Ok(read_dir) => read_dir,
-        Err(_) => return (files, dirs),
+        Err(_) => return dirents,
     };
 
     for entry in read_dir {
@@ -139,7 +152,7 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
         };
 
         if is_dir {
-            dirs.push(Directory {
+            dirents.push(Dirent::Directory {
                 name,
                 path: entry.path().into_string().unwrap(),
                 size,
@@ -149,7 +162,7 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
             if is_symlink {
                 name = to_symlink(&name, &entry.path());
             }
-            files.push(File {
+            dirents.push(Dirent::File {
                 name,
                 size,
                 is_executable: is_executable(&metadata),
@@ -158,90 +171,76 @@ fn read_children(opts: &TreeOpts<'_>) -> (Vec<File>, Vec<Directory>) {
         }
     }
 
-    files.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    dirs.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
-    (files, dirs)
+    dirents.sort_by(sort_dirents);
+    dirents
 }
 
-fn print_files(
-    files: &Vec<File>,
-    no_dirs: bool,
+fn recursively_print_dirents(
+    dirents: &Vec<Dirent>,
     depth: usize,
-    gutter: &Vec<i32>,
-    buf: &mut String,
-) {
-    for (index, file) in files.iter().enumerate() {
-        let is_last = index + 1 == files.len() && no_dirs;
-        print_line(
-            depth,
-            &file.name,
-            branch(is_last),
-            gutter,
-            false,
-            file.is_executable,
-            file.is_symlink,
-            file.size,
-            buf,
-        );
-    }
-}
-
-fn flush_buf(writer: &mut BufWriter<io::StdoutLock<'_>>, buf: &mut String) {
-    if buf.is_empty() {
-        return;
-    }
-    let _ = writer.write_all(buf.as_bytes());
-    let _ = writer.flush();
-    buf.clear();
-}
-
-fn should_descend(opts: &TreeOpts<'_>, depth: usize) -> bool {
-    opts.args.limit.is_none_or(|limit| limit > depth + 1)
-}
-
-fn print_dirs(
-    dirs: &Vec<Directory>,
-    depth: usize,
-    mut gutter: &mut Vec<i32>,
+    gutter: &mut Vec<i32>,
     opts: &TreeOpts,
-    writer: &mut BufWriter<io::StdoutLock<'_>>,
-    buf: &mut String,
+    writer: &mut BufWriter<io::StdoutLock>,
 ) -> EntryCounts {
-    let mut nested = EntryCounts { files: 0, dirs: 0 };
-    for (index, dir) in dirs.iter().enumerate() {
-        let is_last = index + 1 == dirs.len();
-        print_line(
-            depth,
-            &dir.name,
-            branch(is_last),
-            &gutter,
-            true,
-            false,
-            false,
-            dir.size,
-            buf,
-        );
-        flush_buf(writer, buf);
-        record_gutter(&mut gutter, depth, is_last);
+    let mut counts = EntryCounts { files: 0, dirs: 0 };
 
-        if should_descend(opts, depth) {
-            let child_opts = TreeOpts {
-                path: dir.path.clone(),
-                args: opts.args,
-            };
-            let child = walk(&child_opts, depth + 1, gutter.clone(), writer);
-            nested.files += child.files;
-            nested.dirs += child.dirs;
+    for (i, dirent) in dirents.iter().enumerate() {
+        match dirent {
+            Dirent::Directory { path, name, size } => {
+                let is_last = i + 1 == dirents.len();
+                print_line(
+                    depth,
+                    name,
+                    branch(is_last),
+                    gutter,
+                    true,
+                    false,
+                    false,
+                    *size,
+                    writer,
+                );
+                update_gutter(gutter, depth, is_last);
+
+                if no_limit(opts, depth) {
+                    let child_opts = TreeOpts {
+                        path: path.clone(),
+                        args: opts.args,
+                    };
+                    counts += walk(&child_opts, depth + 1, gutter.clone(), writer);
+                }
+                counts.dirs += 1;
+            }
+            Dirent::File {
+                name,
+                size,
+                is_executable,
+                is_symlink,
+            } => {
+                let is_last = i + 1 == dirents.len();
+                print_line(
+                    depth,
+                    name,
+                    branch(is_last),
+                    gutter,
+                    false,
+                    *is_executable,
+                    *is_symlink,
+                    *size,
+                    writer,
+                );
+                counts.files += 1;
+            }
         }
     }
-    nested
-}
+    let _ = writer.flush();
 
+    counts
+}
 fn branch(is_last: bool) -> &'static str {
     if is_last { "└──" } else { "├──" }
 }
 
-fn record_gutter(gutter: &mut Vec<i32>, depth: usize, is_last: bool) {
+fn update_gutter(gutter: &mut Vec<i32>, depth: usize, is_last: bool) {
     if !is_last {
         gutter.push(1);
     } else if !gutter.is_empty() && gutter.len() > depth {
@@ -262,7 +261,7 @@ fn print_line(
     is_executable: bool,
     is_symlink: bool,
     size: Option<u64>,
-    buf: &mut String,
+    writer: &mut BufWriter<io::StdoutLock<'_>>,
 ) {
     let mut prefix = String::new();
     for i in 0..depth {
@@ -288,7 +287,7 @@ fn print_line(
         None => String::new(),
     };
 
-    let _ = writeln!(buf, "{prefix}{symbol}{size_str}{name}");
+    let _ = writeln!(writer, "{prefix}{symbol}{size_str}{name}");
 }
 
 fn make_human_readable(size: u64) -> String {
@@ -331,4 +330,12 @@ fn to_symlink(name: &str, path: &PathBuf) -> String {
         name,
         fs::read_link(path).unwrap().to_string_lossy()
     )
+}
+
+fn sort_dirents(a: &Dirent, b: &Dirent) -> Ordering {
+    a.name().cmp(b.name())
+}
+
+fn no_limit(opts: &TreeOpts<'_>, depth: usize) -> bool {
+    opts.args.limit.is_none_or(|limit| limit > depth + 1)
 }
