@@ -41,7 +41,7 @@ pub struct Args {
 
 /// Current directory plus shared CLI settings for one step of the walk.
 struct TreeOpts<'a> {
-    path: String,
+    path: PathBuf,
     args: &'a Args,
     is_terminal: bool,
 }
@@ -49,7 +49,7 @@ struct TreeOpts<'a> {
 enum Dirent {
     Directory {
         name: String,
-        path: String,
+        path: PathBuf,
         size: Option<u64>,
         has_sticky_bit: bool,
     },
@@ -85,13 +85,13 @@ impl AddAssign for EntryCounts {
 }
 pub fn build_tree(args: Args) {
     let opts = TreeOpts {
-        path: args.path.clone(),
+        path: PathBuf::from(&args.path),
         args: &args,
         is_terminal: io::stdout().is_terminal(),
     };
 
     if !dir_exists(&opts) {
-        eprintln!("Directory not found: {}", opts.path);
+        eprintln!("Directory not found: {}", opts.path.display());
         return;
     }
 
@@ -139,15 +139,17 @@ fn read_children(opts: &TreeOpts<'_>) -> Vec<Dirent> {
         };
         let is_dir = metadata.is_dir();
 
-        // needs to be here so "." doesn't skip on full_paths
-        if !args.all && entry.file_name().into_string().unwrap().starts_with('.') {
+        let file_name = entry.file_name();
+        if !args.all && file_name.as_encoded_bytes().starts_with(b".") {
             continue;
         }
 
+        // Only the display name may be lossy. Recursion needs the original bytes.
+        let path = entry.path();
         let mut name = if args.full_paths {
-            entry.path().into_string().unwrap()
+            path.display().to_string()
         } else {
-            entry.file_name().into_string().unwrap()
+            file_name.to_string_lossy().into_owned()
         };
 
         let size = if args.file_sizes {
@@ -159,14 +161,14 @@ fn read_children(opts: &TreeOpts<'_>) -> Vec<Dirent> {
         if is_dir {
             dirents.push(Dirent::Directory {
                 name,
-                path: entry.path().into_string().unwrap(),
+                path,
                 size,
                 has_sticky_bit: has_sticky_bit(&metadata),
             });
         } else if !args.directories {
             let is_symlink = metadata.file_type().is_symlink();
             if is_symlink {
-                name = to_symlink(&name, &entry.path());
+                name = to_symlink(&name, &path);
             }
             dirents.push(Dirent::File {
                 name,
